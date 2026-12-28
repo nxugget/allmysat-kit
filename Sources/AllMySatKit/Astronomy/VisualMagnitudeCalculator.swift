@@ -7,10 +7,10 @@
 // observer twilight conditions.
 //
 // The apparent brightness of a satellite depends on:
-//   1. Intrinsic brightness (standard magnitude at 1000 km, 50° phase angle)
+//   1. Intrinsic brightness (standard magnitude at 1000 km, half lit)
 //   2. Observer–satellite range (inverse-square dimming in magnitudes)
 //   3. Phase angle between Sun–satellite–observer (Lambertian diffuse model)
-//   4. Whether the satellite is in sunlight (above Earth's shadow cone)
+//   4. Whether the satellite is in sunlight (outside Earth's shadow)
 //   5. Whether the observer is in sufficient darkness (twilight check)
 //
 // Magnitude scale:
@@ -63,6 +63,22 @@ public struct PassVisibility: Sendable, Hashable {
     }
 }
 
+// MARK: - Sun Direction
+
+/// Direction of the Sun in an observer's sky.
+public struct SunDirection: Sendable, Hashable {
+    /// Degrees from north, clockwise, in [0, 360).
+    public let azimuth: Double
+
+    /// Degrees above the horizon (negative = below).
+    public let elevation: Double
+
+    public init(azimuth: Double, elevation: Double) {
+        self.azimuth = azimuth
+        self.elevation = elevation
+    }
+}
+
 // MARK: - Visual Magnitude Calculator
 
 /// Estimates the apparent visual magnitude of a satellite during a pass.
@@ -86,8 +102,8 @@ public enum VisualMagnitudeCalculator {
 
     /// Reference phase angle for standard magnitude, in degrees.
     ///
-    /// Source: McCants database convention (half-illumination geometry).
-    private static let standardPhaseAngle: Double = 50.0
+    /// Source: McCants database convention (half lit, seen from the side).
+    private static let standardPhaseAngle: Double = 90.0
 
     // MARK: - Sun Position
 
@@ -108,6 +124,19 @@ public enum VisualMagnitudeCalculator {
     ///   - longitude: Observer longitude in degrees.
     /// - Returns: Sun elevation in degrees (negative = below horizon).
     public static func sunElevation(date: Date, latitude: Double, longitude: Double) -> Double {
+        sunDirection(date: date, latitude: latitude, longitude: longitude).elevation
+    }
+
+    /// Computes where the Sun stands in the observer's sky.
+    ///
+    /// Same algorithm and accuracy as ``sunElevation(date:latitude:longitude:)``,
+    /// with the azimuth as well.
+    ///
+    /// - Parameters:
+    ///   - date: UTC time.
+    ///   - latitude: Observer latitude in degrees.
+    ///   - longitude: Observer longitude in degrees.
+    public static func sunDirection(date: Date, latitude: Double, longitude: Double) -> SunDirection {
 
         // Julian centuries since J2000.0
         let jd = AstrodynamicsConstants.julianDate(from: date)
@@ -163,48 +192,74 @@ public enum VisualMagnitudeCalculator {
         let sinElevation = sin(latRad) * sin(declination)
                          + cos(latRad) * cos(declination) * cos(hourAngle)
 
-        return asin(sinElevation) * AstrodynamicsConstants.rad2deg
+        // ── Azimuth ────────────────────────────────────────────────
+        // From north, clockwise
+        let azimuth = atan2(
+            -cos(declination) * sin(hourAngle),
+            sin(declination) * cos(latRad) - cos(declination) * sin(latRad) * cos(hourAngle)
+        ) * AstrodynamicsConstants.rad2deg
+
+        return SunDirection(
+            azimuth: azimuth < 0 ? azimuth + 360.0 : azimuth,
+            elevation: asin(max(-1.0, min(1.0, sinElevation))) * AstrodynamicsConstants.rad2deg
+        )
     }
 
     // MARK: - Earth Shadow
 
-    /// Determines whether a satellite at a given altitude is illuminated by the Sun.
+    /// Determines whether a satellite seen in a given direction is in sunlight.
     ///
-    /// Uses a cylindrical shadow model:
-    ///   - Compute the angular radius of the Earth as seen from the satellite.
-    ///   - Compare with the Sun's depression angle below the satellite's horizon.
-    ///   - If the Sun depression exceeds the Earth's angular radius, the satellite
-    ///     is in Earth's shadow.
+    /// Cylindrical shadow: the satellite is eclipsed when it is on the night side
+    /// of the Earth and closer than one Earth radius to the axis of the shadow.
+    /// The penumbra is ignored, a few seconds for a LEO satellite.
     ///
-    /// This is a simplification - the true umbra/penumbra boundary is conical.
-    /// For LEO satellites (200–2000 km), the error is typically < 1 minute.
+    /// - Parameters:
+    ///   - sun: Direction of the Sun in the observer's sky.
+    ///   - satelliteAzimuthDeg: Satellite azimuth, in degrees.
+    ///   - satelliteElevationDeg: Satellite elevation, in degrees.
+    ///   - rangeKm: Slant range from observer to satellite, in km.
+    /// - Returns: `true` if the satellite is in sunlight.
+    public static func isSatelliteSunlit(
+        sun: SunDirection,
+        satelliteAzimuthDeg: Double,
+        satelliteElevationDeg: Double,
+        rangeKm: Double
+    ) -> Bool {
+
+        let Re = AstrodynamicsConstants.earthMeanRadiusKm
+        let sinElevation = sin(satelliteElevationDeg * AstrodynamicsConstants.deg2rad)
+
+        // Satellite position from the Earth's center, split along the Sun's
+        // direction. The observer stands at Re on the local vertical.
+        let towardSun = Re * sin(sun.elevation * AstrodynamicsConstants.deg2rad)
+            + rangeKm * cosSeparation(
+                sun.elevation, satelliteElevationDeg,
+                azimuthDelta: satelliteAzimuthDeg - sun.azimuth)
+        if towardSun >= 0 { return true }
+
+        let radiusSquared = Re * Re + rangeKm * rangeKm + 2.0 * Re * rangeKm * sinElevation
+        return radiusSquared - towardSun * towardSun > Re * Re
+    }
+
+    /// Determines whether a satellite straight above the observer is in sunlight.
+    ///
+    /// It is while the Sun is less than `acos(Re / r)` below the horizon: 20° for
+    /// the ISS, 81° for a geostationary satellite. For any other direction, use
+    /// ``isSatelliteSunlit(sun:satelliteAzimuthDeg:satelliteElevationDeg:rangeKm:)``:
+    /// the shadow is reached later toward the Sun, earlier away from it.
     ///
     /// - Parameters:
     ///   - sunElevationDeg: Sun elevation at the observer, in degrees.
     ///   - satelliteAltitudeKm: Satellite altitude above Earth's surface, in km.
-    /// - Returns: `true` if the satellite is likely in sunlight.
     public static func isSatelliteSunlit(
         sunElevationDeg: Double,
         satelliteAltitudeKm: Double
     ) -> Bool {
-
-        let Re = AstrodynamicsConstants.earthMeanRadiusKm
-        let r = Re + satelliteAltitudeKm
-
-        // Angular radius of Earth from the satellite's vantage point
-        //   θ_earth = arcsin(R_e / r)
-        let earthAngularRadius = asin(Re / r) * AstrodynamicsConstants.rad2deg
-
-        // Sun depression angle below the horizon (positive when sun is below)
-        let sunDepression = -sunElevationDeg
-
-        // Shadow threshold: satellite is in shadow when the sun depression
-        // exceeds the angular dip of the satellite above Earth's limb.
-        // The correction factor accounts for the satellite's altitude elevating
-        // its effective horizon relative to the observer.
-        let shadowThreshold = earthAngularRadius - (90.0 - earthAngularRadius)
-
-        return sunDepression < shadowThreshold
+        isSatelliteSunlit(
+            sun: SunDirection(azimuth: 0, elevation: sunElevationDeg),
+            satelliteAzimuthDeg: 0,
+            satelliteElevationDeg: 90,
+            rangeKm: satelliteAltitudeKm)
     }
 
     // MARK: - Apparent Magnitude
@@ -217,7 +272,7 @@ public enum VisualMagnitudeCalculator {
     ///   Δm_range = 5 × log₁₀(range / range_std)
     ///
     /// **Phase angle correction** (Lambertian diffuse sphere):
-    ///   Φ(θ) = (1 + cos θ) / 2
+    ///   Φ(θ) = (sin θ + (π − θ) cos θ) / π
     ///   Δm_phase = −2.5 × log₁₀( Φ(θ) / Φ(θ_std) )
     ///
     /// The Lambertian model assumes uniform diffuse reflection from a sphere.
@@ -225,7 +280,7 @@ public enum VisualMagnitudeCalculator {
     /// brief flares - this model does not account for those.
     ///
     /// - Parameters:
-    ///   - standardMagnitude: Catalog magnitude at 1000 km and 50° phase angle.
+    ///   - standardMagnitude: Catalog magnitude at 1000 km and 90° phase angle (half lit).
     ///   - rangeKm: Slant range from observer to satellite, in km.
     ///   - phaseAngleDeg: Sun–satellite–observer angle, in degrees.
     /// - Returns: Estimated apparent visual magnitude.
@@ -242,42 +297,56 @@ public enum VisualMagnitudeCalculator {
         let phaseRad = phaseAngleDeg * AstrodynamicsConstants.deg2rad
         let stdPhaseRad = standardPhaseAngle * AstrodynamicsConstants.deg2rad
 
-        let actualPhase = (1.0 + cos(phaseRad)) / 2.0
-        let stdPhase    = (1.0 + cos(stdPhaseRad)) / 2.0
+        let actualPhase = diffuseSphere(phaseRad)
+        let stdPhase    = diffuseSphere(stdPhaseRad)
 
         // Guard against zero brightness (satellite showing no illuminated area)
         let phaseCorrection: Double
-        if actualPhase > 0 {
+        if actualPhase > 1e-6 {
             phaseCorrection = -2.5 * log10(actualPhase / stdPhase)
         } else {
-            phaseCorrection = 10.0  // effectively invisible
+            phaseCorrection = 15.0  // effectively invisible
         }
 
         return standardMagnitude + rangeCorrection + phaseCorrection
     }
 
-    // MARK: - Phase Angle Estimation
+    /// Light sent back by a diffuse sphere at a phase angle, 1 when fully lit.
+    private static func diffuseSphere(_ phaseRad: Double) -> Double {
+        (sin(phaseRad) + (.pi - phaseRad) * cos(phaseRad)) / .pi
+    }
 
-    /// Estimates the Sun–satellite–observer phase angle from observable quantities.
+    // MARK: - Phase Angle
+
+    /// Sun–satellite–observer phase angle: 0° when the lit side faces the
+    /// observer (satellite opposite the Sun), 180° when it is turned away.
     ///
-    /// This is a simplified geometric model assuming the Sun is infinitely distant
-    /// (which is an excellent approximation - the parallax is < 0.01°).
-    ///
-    /// The phase angle is approximated as:
-    ///   φ ≈ 180° − (sun_depression + satellite_elevation)
-    ///
-    /// where sun_depression = −sun_elevation (positive when sun is below horizon).
+    /// Assumes the Sun is infinitely distant (parallax < 0.01°), so the phase
+    /// angle is 180° minus the angle between the two in the sky.
     ///
     /// - Parameters:
     ///   - sunElevationDeg: Sun elevation at the observer, in degrees.
-    ///   - satelliteElevationDeg: Satellite elevation above the observer's horizon, in degrees.
-    /// - Returns: Estimated phase angle in degrees, clamped to [0°, 180°].
+    ///   - satelliteElevationDeg: Satellite elevation, in degrees.
+    ///   - azimuthFromSunDeg: Satellite azimuth minus Sun azimuth, in degrees.
+    /// - Returns: Phase angle in degrees, in [0°, 180°].
     public static func estimatePhaseAngle(
         sunElevationDeg: Double,
-        satelliteElevationDeg: Double
+        satelliteElevationDeg: Double,
+        azimuthFromSunDeg: Double = 0
     ) -> Double {
-        let phase = 180.0 - (-sunElevationDeg + satelliteElevationDeg)
-        return max(0, min(180, phase))
+        180.0 - acos(cosSeparation(
+            sunElevationDeg, satelliteElevationDeg, azimuthDelta: azimuthFromSunDeg)
+        ) * AstrodynamicsConstants.rad2deg
+    }
+
+    /// Cosine of the angle in the sky between two directions.
+    private static func cosSeparation(
+        _ elevationA: Double, _ elevationB: Double, azimuthDelta: Double
+    ) -> Double {
+        let a = elevationA * AstrodynamicsConstants.deg2rad
+        let b = elevationB * AstrodynamicsConstants.deg2rad
+        let delta = azimuthDelta * AstrodynamicsConstants.deg2rad
+        return max(-1.0, min(1.0, sin(a) * sin(b) + cos(a) * cos(b) * cos(delta)))
     }
 
     // MARK: - Pass Analysis
@@ -319,28 +388,26 @@ public enum VisualMagnitudeCalculator {
 
             // ── Observer twilight check ─────────────────────────
             // Sun must be below −2° for satellite visibility against the sky
-            let sunElev = sunElevation(
+            let sun = sunDirection(
                 date: point.time,
                 latitude: observer.coordinate.latitude,
                 longitude: observer.coordinate.longitude
             )
-            guard sunElev < -2.0 else { continue }
+            guard sun.elevation < -2.0 else { continue }
 
             // ── Satellite sunlight check ───────────────────────
-            // Estimate altitude from range and elevation angle:
-            //   h ≈ range × sin(elevation) [for moderate elevations]
-            // This is approximate; the exact altitude comes from the propagator's
-            // ECI state, but range × sin(el) is sufficient for the shadow test.
-            let altitudeKm = point.range * sin(point.elevation * AstrodynamicsConstants.deg2rad)
             guard isSatelliteSunlit(
-                sunElevationDeg: sunElev,
-                satelliteAltitudeKm: max(altitudeKm, 200.0)
+                sun: sun,
+                satelliteAzimuthDeg: point.azimuth,
+                satelliteElevationDeg: point.elevation,
+                rangeKm: point.range
             ) else { continue }
 
             // ── Apparent magnitude ─────────────────────────────
             let phase = estimatePhaseAngle(
-                sunElevationDeg: sunElev,
-                satelliteElevationDeg: point.elevation
+                sunElevationDeg: sun.elevation,
+                satelliteElevationDeg: point.elevation,
+                azimuthFromSunDeg: point.azimuth - sun.azimuth
             )
             let mag = apparentMagnitude(
                 standardMagnitude: standardMagnitude,

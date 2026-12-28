@@ -486,15 +486,60 @@ struct VisualMagnitudeCalculatorTests {
         #expect(sunlit)
     }
 
-    @Test("Low satellite in deep night enters shadow")
-    func lowAltShadow() {
-        // Earth's shadow geometry: at 200 km, shadow threshold ≈ 62°
-        // Need sun depression > threshold for satellite to be in shadow
-        let sunlit = VisualMagnitudeCalculator.isSatelliteSunlit(
-            sunElevationDeg: -70.0,
-            satelliteAltitudeKm: 200
-        )
-        #expect(!sunlit)
+    @Test("A satellite overhead stays lit until acos(Re / r)",
+          arguments: [(420.0, 20.2), (2000.0, 40.4), (35786.0, 81.3)])
+    func overheadShadowLimit(altitude: Double, limit: Double) {
+        #expect(VisualMagnitudeCalculator.isSatelliteSunlit(
+            sunElevationDeg: -(limit - 0.5), satelliteAltitudeKm: altitude))
+        #expect(!VisualMagnitudeCalculator.isSatelliteSunlit(
+            sunElevationDeg: -(limit + 0.5), satelliteAltitudeKm: altitude))
+    }
+
+    @Test("The shadow is reached later toward the Sun than away from it")
+    func shadowDependsOnDirection() {
+        // Same height in the sky, Sun 20° below the horizon in the west.
+        let sun = SunDirection(azimuth: 270, elevation: -20)
+        #expect(VisualMagnitudeCalculator.isSatelliteSunlit(
+            sun: sun, satelliteAzimuthDeg: 270, satelliteElevationDeg: 30, rangeKm: 780))
+        #expect(!VisualMagnitudeCalculator.isSatelliteSunlit(
+            sun: sun, satelliteAzimuthDeg: 90, satelliteElevationDeg: 30, rangeKm: 780))
+    }
+
+    @Test("The ISS is never lit in the middle of a winter night")
+    func issDarkInWinterNight() {
+        let sun = SunDirection(azimuth: 0, elevation: -62)
+        for azimuth in stride(from: 0.0, to: 360.0, by: 30.0) {
+            for (elevation, range) in [(0.0, 2350.0), (10.0, 1490.0), (30.0, 780.0), (90.0, 420.0)] {
+                #expect(!VisualMagnitudeCalculator.isSatelliteSunlit(
+                    sun: sun, satelliteAzimuthDeg: azimuth,
+                    satelliteElevationDeg: elevation, rangeKm: range))
+            }
+        }
+    }
+
+    @Test("The Sun is east in the morning, south at noon, west in the evening",
+          arguments: [(6, 90.0), (12, 180.0), (18, 270.0)])
+    func sunAzimuth(hour: Int, expected: Double) {
+        let sun = VisualMagnitudeCalculator.sunDirection(
+            date: utcDate(year: 2024, month: 3, day: 20, hour: hour), latitude: 48.8566, longitude: 0)
+        #expect(abs(sun.azimuth - expected) < 4)
+    }
+
+    @Test("1000 km and half lit is the standard magnitude")
+    func standardConditions() {
+        let magnitude = VisualMagnitudeCalculator.apparentMagnitude(
+            standardMagnitude: -2.5, rangeKm: 1000, phaseAngleDeg: 90)
+        #expect(abs(magnitude + 2.5) < 1e-9)
+    }
+
+    @Test("A satellite opposite the Sun shows its lit side")
+    func phaseAngleSide() {
+        func phase(_ azimuthFromSun: Double) -> Double {
+            VisualMagnitudeCalculator.estimatePhaseAngle(
+                sunElevationDeg: -6, satelliteElevationDeg: 45, azimuthFromSunDeg: azimuthFromSun)
+        }
+        #expect(abs(phase(0) - 129) < 1e-9)
+        #expect(abs(phase(180) - 39) < 1e-9)
     }
 
     @Test("Apparent magnitude: closer satellite is brighter")
