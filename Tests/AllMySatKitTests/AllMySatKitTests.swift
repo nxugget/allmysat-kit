@@ -622,6 +622,21 @@ struct VisualMagnitudeCalculatorTests {
         #expect(result == nil)
     }
 
+    @Test("A lit satellite counts from 10 degrees up", arguments: [(9.0, false), (11.0, true)])
+    func analyzeLowPass(elevation: Double, visible: Bool) {
+        // Sun about 14 degrees below the horizon over Paris, satellite away from it
+        let start = utcDate(year: 2024, month: 6, day: 15, hour: 22)
+        let trajectory = (0..<10).map { i in
+            TrajectoryPoint(
+                time: start.addingTimeInterval(Double(i) * 10), azimuth: 0,
+                elevation: elevation, range: 2400, rangeRate: 0)
+        }
+        let result = VisualMagnitudeCalculator.analyzePass(
+            trajectory: trajectory, standardMagnitude: -2.5,
+            observer: CLLocation(latitude: 48.8566, longitude: 2.3522))
+        #expect(result?.isNakedEyeVisible == visible)
+    }
+
     @Test("analyzePass with valid trajectory returns visibility")
     func analyzeValidTrajectory() {
         let now = Date()

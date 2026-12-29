@@ -31,7 +31,7 @@ Determines whether a satellite pass is visible to the naked eye by computing app
 - Apparent magnitude: m = m_std + 5 log₁₀(r/r_std) + Δm_phase
   - Range correction: inverse square law (5 mag per decade of distance)
   - Phase correction: Lambertian diffuse sphere model - Δm = −2.5 log₁₀[Φ(θ)/Φ(θ_std)], Φ(θ) = [sin θ + (π−θ) cos θ]/π
-- Visibility criterion: apparent magnitude ≤ 6.0 (naked-eye limit in dark skies)
+- Visibility criterion: apparent magnitude ≤ 6.0 (naked-eye limit in dark skies), at least 10° above the horizon
 
 **References:**
 - McCants, M. - ["Visual Satellite Observer's FAQ: Predicting Satellite Brightness"](https://www.heavens-above.com/faq.aspx)

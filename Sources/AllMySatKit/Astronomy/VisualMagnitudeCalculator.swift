@@ -105,6 +105,12 @@ public enum VisualMagnitudeCalculator {
     /// Source: McCants database convention (half lit, seen from the side).
     private static let standardPhaseAngle: Double = 90.0
 
+    /// Lowest elevation a satellite is counted as visible from, in degrees.
+    ///
+    /// Below it, haze and the skyline hide even bright satellites. Prediction
+    /// sites such as Heavens-Above use the same limit.
+    private static let minimumElevation: Double = 10.0
+
     // MARK: - Sun Position
 
     /// Computes the Sun's elevation angle above the observer's horizon.
@@ -385,6 +391,9 @@ public enum VisualMagnitudeCalculator {
         var visibleCount = 0
 
         for point in sampledPoints {
+
+            // ── Height in the sky ───────────────────────────────
+            guard point.elevation >= minimumElevation else { continue }
 
             // ── Observer twilight check ─────────────────────────
             // Sun must be below −2° for satellite visibility against the sky
