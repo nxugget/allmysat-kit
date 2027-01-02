@@ -9,9 +9,11 @@ Solar position and satellite visibility calculations.
 Calculates sunrise, sunset, and day length for any location and date using the Earth's axial tilt and the equation of time. The lunar phase is approximated using the synodic month period.
 
 **Algorithm:**
-- Solar declination: δ = −23.44° × cos(360°/365 × (d + 10))
+- Ecliptic longitude: λ = M + C + 282.9373°, at local noon
+- Solar declination: sin(δ) = sin(λ) × sin(23.4393°)
 - Hour angle from zenith angle: cos(ω) = (sin(−0.833°) − sin(φ)sin(δ)) / (cos(φ)cos(δ))
-- Solar noon: 12:00 − longitude/15°
+- Equation of time: E = −0.0053 sin(M) + 0.0069 sin(2λ), in days
+- Solar noon: 12:00 − longitude/15° − E
 - Lunar cycle: 29.53-day synodic month approximation
 
 **References:**

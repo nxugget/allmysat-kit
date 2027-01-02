@@ -342,6 +342,19 @@ struct SunCalculatorTests {
         #expect(sun.dayLengthHours > 7 && sun.dayLengthHours < 10)
     }
 
+    @Test("Solar noon follows the equation of time", arguments: [
+        (month: 2, day: 11, minutes: 14.2),
+        (month: 4, day: 15, minutes: 0.0),
+        (month: 11, day: 3, minutes: -16.5)
+    ])
+    func solarNoon(month: Int, day: Int, minutes: Double) {
+        let date = utcDate(year: 2026, month: month, day: day)
+        let sun = SunCalculator.compute(latitude: 48.8566, longitude: 0.0, date: date)
+        let noon = sun.sunrise.addingTimeInterval(sun.sunset.timeIntervalSince(sun.sunrise) / 2)
+        let meanNoon = Calendar.current.startOfDay(for: date).addingTimeInterval(12 * 3600)
+        #expect(abs(noon.timeIntervalSince(meanNoon) / 60 - minutes) < 1.0)
+    }
+
     @Test("Equator equinox: ~12h daylight")
     func equatorEquinox() {
         let sun = SunCalculator.compute(

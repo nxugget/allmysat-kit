@@ -5,15 +5,18 @@
 // Computes sunrise, sunset, and solar day geometry for a given date and
 // geographic location.
 //
-// The algorithm uses the Earth's obliquity to compute the solar declination,
-// then solves for the hour angle at which the sun crosses the standard
-// zenith angle for sunrise/sunset (90.833°, accounting for atmospheric
-// refraction and solar disk diameter).
+// The algorithm computes the solar declination and the equation of time from
+// the Sun's ecliptic longitude at local noon, then solves for the hour angle
+// at which the sun crosses the standard zenith angle for sunrise/sunset
+// (90.833°, accounting for atmospheric refraction and solar disk diameter).
 //
 // Zenith angle breakdown:
 //   90°      - geometric horizon
 //   +0.833°  - atmospheric refraction (0.567°) + solar semi-diameter (0.266°)
 //   sin(−0.833°) ≈ −0.01454
+//
+// Over the year, the equation of time moves solar noon from 16 minutes early
+// to 14 minutes late.
 //
 // The lunar approximation uses the mean synodic month (29.53 days) to
 // estimate moonrise phase. This is a rough approximation - for precise
@@ -105,15 +108,15 @@ public struct SolarDayInfo: Sendable {
 /// Computes sunrise, sunset, and related solar geometry.
 ///
 /// Uses the solar declination and hour angle method. Accuracy is within
-/// ~1 minute for latitudes below ±65° and degrades near the poles where
-/// sunrise/sunset become ill-defined.
+/// ~2 minutes for latitudes below ±50°, ~4 minutes at ±65°, and degrades
+/// near the poles where sunrise/sunset become ill-defined.
 public enum SunCalculator {
 
     /// Earth's axial tilt (obliquity of the ecliptic), in degrees.
     ///
     /// Current value for J2000.0 epoch.
     /// Source: IAU 2006 precession model
-    private static let axialTilt: Double = 23.44
+    private static let axialTilt: Double = 23.4393
 
     /// Mean synodic month (new moon to new moon), in days.
     ///
@@ -139,15 +142,28 @@ public enum SunCalculator {
         let dayOfYear = Double(calendar.ordinality(of: .day, in: .year, for: date) ?? 1)
         let dayStart = calendar.startOfDay(for: date)
 
+        // ── Sun position at local noon ─────────────────────────
+        //
+        // Mean anomaly, equation of center, then ecliptic longitude.
+        // Source: Meeus, "Astronomical Algorithms", Chapter 25
+
+        let meanNoonHours = 12.0 - longitude / 15.0
+        let noon = dayStart.addingTimeInterval(meanNoonHours * 3600.0)
+        let days = AstrodynamicsConstants.julianDate(from: noon)
+            - AstrodynamicsConstants.j2000JulianDate
+
+        let M = (357.5291 + 0.98560028 * days) * .pi / 180.0
+        let C = (1.9146 * sin(M) + 0.0200 * sin(2.0 * M) + 0.0003 * sin(3.0 * M)) * .pi / 180.0
+        let eclLon = M + C + (102.9373 + 180.0) * .pi / 180.0
+
         // ── Solar declination ──────────────────────────────────
         //
-        // δ = −ε × cos(2π/365 × (d + 10))
+        // sin(δ) = sin(λ) × sin(ε)
         //
-        // where ε = 23.44° is the axial tilt and d is the day of year.
-        // The +10 accounts for the winter solstice offset from Jan 1.
+        // where ε = 23.4393° is the axial tilt and λ the ecliptic longitude.
 
         let latRad = latitude * .pi / 180.0
-        let declination = -axialTilt * cos(2.0 * .pi / 365.0 * (dayOfYear + 10)) * .pi / 180.0
+        let declination = asin(sin(eclLon) * sin(axialTilt * .pi / 180.0))
 
         // ── Hour angle at sunrise/sunset ───────────────────────
         //
@@ -162,12 +178,13 @@ public enum SunCalculator {
         // Clamp for polar day/night (midnight sun or polar night)
         let hourAngle = acos(max(-1, min(1, cosHourAngle)))
 
-        // ── Solar noon (local mean time) ───────────────────────
+        // ── Solar noon ─────────────────────────────────────────
         //
-        // Solar noon ≈ 12:00 − longitude/15°
-        // This is approximate; the equation of time correction is omitted.
+        // Solar noon = 12:00 − longitude/15° − equation of time
+        // First term: the orbit's eccentricity. Second term: the axial tilt.
 
-        let solarNoonHours = 12.0 - longitude / 15.0
+        let equationOfTimeHours = (-0.0053 * sin(M) + 0.0069 * sin(2.0 * eclLon)) * 24.0
+        let solarNoonHours = meanNoonHours - equationOfTimeHours
 
         // ── Sunrise and sunset times ───────────────────────────
 
